@@ -472,6 +472,68 @@ class TestPurchaseSaleStockInterCompany(TestPurchaseSaleInterCompany):
             msg="The quantities are not the same in both pickings.",
         )
 
+    def test_sync_picking_kit(self):
+        """A kit gives one move per component on both sides, all on the same
+        sale/purchase line: each component must land on its own receipt move.
+        """
+        if "mrp.bom" not in self.env:
+            self.skipTest("mrp is not installed")
+        self.company_a.sync_picking = True
+        self.company_b.sync_picking = True
+        component_lot = self.env["product.product"].create(
+            {
+                "name": "Kit component tracked by lot",
+                "type": "consu",
+                "is_storable": True,
+                "tracking": "lot",
+            }
+        )
+        lot = self.lot_obj.create(
+            {"product_id": component_lot.id, "name": "KIT-LOT", "company_id": False}
+        )
+        self.quant_obj.create(
+            {
+                "product_id": component_lot.id,
+                "location_id": self.warehouse_c.lot_stock_id.id,
+                "quantity": 3,
+                "lot_id": lot.id,
+            }
+        )
+        kit = self.env["product.product"].create({"name": "Kit", "type": "consu"})
+        self.env["mrp.bom"].create(
+            {
+                "product_tmpl_id": kit.product_tmpl_id.id,
+                "type": "phantom",
+                "company_id": False,
+                "bom_line_ids": [
+                    Command.create(
+                        {"product_id": self.consumable_product.id, "product_qty": 1}
+                    ),
+                    Command.create({"product_id": component_lot.id, "product_qty": 1}),
+                ],
+            }
+        )
+        purchase = self._create_purchase_order(self.partner_company_b, kit)
+        sale = self._approve_po(purchase)
+        po_picking = purchase.picking_ids
+        so_picking = sale.picking_ids
+        self.assertEqual(len(so_picking.move_ids), 2)
+        self.assertEqual(len(po_picking.move_ids), 2)
+        for move in so_picking.move_ids:
+            vals = dict(move._prepare_move_line_vals(), quantity=3)
+            if move.product_id == component_lot:
+                vals["lot_id"] = lot.id
+            move.move_line_ids = [Command.clear(), Command.create(vals)]
+            move.picked = True
+        so_picking.button_validate()
+        self.assertEqual(so_picking.state, "done")
+        self.assertEqual(po_picking.state, "done")
+        for move in po_picking.move_ids:
+            self.assertEqual(move.quantity, 3, move.product_id.name)
+            self.assertEqual(move.move_line_ids.product_id, move.product_id)
+        lot_move = po_picking.move_ids.filtered(lambda m: m.product_id == component_lot)
+        self.assertEqual(lot_move.move_line_ids.lot_id.name, "KIT-LOT")
+
     def test_block_manual_validation(self):
         """
         Test that the manual validation of the picking is blocked

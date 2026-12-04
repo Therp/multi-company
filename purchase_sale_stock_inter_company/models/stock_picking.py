@@ -432,7 +432,8 @@ class StockPicking(models.Model):
     def _get_intercompany_po_move(self, src_move, dest_picking):
         """
         Find the destination PO receipt move to mirror into for a given delivery move.
-        Primary: follow sale_line → auto_purchase_line → move on dest_picking.
+        Primary: follow sale_line → auto_purchase_line → move of the same product
+        on dest_picking.
         Fallback: match by product on dest_picking (raises if ambiguous).
         """
         StockMove = self.env["stock.move"]
@@ -448,8 +449,11 @@ class StockPicking(models.Model):
         sale_line = src_move.sale_line_id
         po_line = sale_line.auto_purchase_line_id if sale_line else False
         if po_line:
+            # A kit line has one move per component on both sides, all
+            # linked to the same sale/purchase line: match the product too.
             po_move = po_line.move_ids.filtered(
                 lambda m, ic_pick=dest_picking: m.picking_id == ic_pick
+                and m.product_id == src_move.product_id
                 and m.state not in ["done", "cancel"]
                 and _same_restricted_lot(m)
             )[:1]
